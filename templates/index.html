@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>YouTube Video Downloader</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.6; background-color: #f0f2f5; color: #1a1a1a; padding: 20px; }
+  .container { max-width: 700px; margin: 0 auto; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08); }
+  h1 { text-align: center; margin-bottom: 30px; font-size: 28px; }
+  .input-section { margin-bottom: 25px; }
+  .url-input, .format-select { width: 100%; padding: 12px; border: 2px solid #e1e1e1; border-radius: 8px; font-size: 16px; margin-bottom: 15px; }
+  .btn { width: 100%; padding: 12px; background: #4CAF50; color: white; border: none; border-radius: 8px; cursor: pointer; }
+  .btn:hover { background: #45a049; }
+  .btn:disabled { background: #ccc; cursor: not-allowed; }
+  .format-section { display: none; margin-bottom: 25px; }
+  .progress-section { display: none; margin-top: 25px; }
+  .progress-bar { width: 100%; height: 10px; background: #e1e1e1; border-radius: 5px; overflow: hidden; margin-bottom: 10px; }
+  .progress-fill { height: 100%; background: #4CAF50; width: 0%; transition: width 0.3s ease; }
+  .progress-text { font-size: 14px; color: #666; text-align: center; }
+  .error { color: #dc3545; font-size: 14px; text-align: center; margin-top: 10px; min-height: 20px; }
+  .format-details { display: flex; gap: 10px; align-items: center; justify-content: center; margin-top: 8px; padding: 10px; background: #f8f9fa; border-radius: 6px; }
+  .format-badge { background: #e8f5e9; color: #2e7d32; padding: 3px 8px; border-radius: 4px; font-size: 12px; font-weight: 500; }
+  .codec-info { color: #666; font-size: 14px; }
+  #historyContainer { margin-top: 40px; }
+  #historyList li { border-bottom: 1px solid #ccc; padding: 10px 0; }
+  .pagination { display: flex; justify-content: center; margin-top: 10px; }
+  .pagination button { margin: 0 5px; padding: 5px 10px; border: none; background: #4CAF50; color: white; cursor: pointer; border-radius: 4px; }
+  .pagination button:disabled { background: #ccc; cursor: default; }
+  .notification { position: fixed; bottom: 20px; right: 20px; padding: 15px 25px; background: #4CAF50; color: white; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.2); display: none; z-index: 1000; }
+</style>
+</head>
+<body>
+
+<div class="container">
+  <h1>YouTube Video Downloader</h1>
+  <div class="input-section">
+    <input type="text" id="videoUrl" class="url-input" placeholder="Enter YouTube URL">
+    <button onclick="getFormats()" class="btn" id="fetchBtn">Fetch Video Formats</button>
+  </div>
+
+  <div id="formatSection" class="format-section">
+    <select id="formatSelect" class="format-select">
+      <option value="">Select Quality</option>
+    </select>
+    <div id="formatInfo" class="format-details"></div>
+    <button onclick="startDownload()" class="btn" id="downloadBtn">Download Video</button>
+  </div>
+
+  <div id="progressSection" class="progress-section">
+    <div class="progress-bar">
+      <div id="progressFill" class="progress-fill"></div>
+    </div>
+    <div id="progressText" class="progress-text"></div>
+  </div>
+
+  <div id="error" class="error"></div>
+</div>
+
+<div class="container" id="historyContainer">
+  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+    <h1 style="margin: 0;">Download History</h1>
+    <button onclick="clearDownloadHistory()" style="background: none; border: none; font-size: 20px; cursor: pointer;" title="Clear History">🗑️</button>
+  </div>
+  <ul id="historyList" style="list-style: none; padding: 0;"></ul>
+  <div class="pagination">
+    <button id="prevPage" onclick="changePage(-1)">Prev</button>
+    <button id="nextPage" onclick="changePage(1)">Next</button>
+  </div>
+</div>
+
+<div id="notification" class="notification"></div>
+
+<script>
+const API_BASE_URL = 'http://localhost:5000';
+let currentDownloadId = null;
+let progressInterval = null;
+let formats = [];
+let downloadHistory = [];
+let currentPage = 1;
+const itemsPerPage = 5;
+
+if ('Notification' in window && Notification.permission !== 'granted') {
+  Notification.requestPermission();
+}
+
+function showNotification(message, isError = false) {
+  const notification = document.getElementById('notification');
+  notification.textContent = message;
+  notification.style.background = isError ? '#dc3545' : '#4CAF50';
+  notification.style.display = 'block';
+  setTimeout(() => notification.style.display = 'none', 3000);
+  if (!isError && 'Notification' in window && Notification.permission === 'granted') {
+    new Notification('YouTube Downloader', { body: message });
+  }
+}
+
+async function getFormats() {
+  const videoUrl = document.getElementById('videoUrl').value;
+  if (!videoUrl) return showError('Please enter a YouTube URL');
+  try {
+    document.getElementById('fetchBtn').disabled = true;
+    const res = await fetch(`${API_BASE_URL}/formats`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: videoUrl })
+    });
+    const data = await res.json();
+    if (data.error) return showError(data.error);
+    formats = data.formats;
+    populateFormatDropdown(formats);
+    document.getElementById('formatSection').style.display = 'block';
+  } catch (e) {
+    showError('Error fetching formats: ' + e.message);
+  } finally {
+    document.getElementById('fetchBtn').disabled = false;
+  }
+}
+
+function populateFormatDropdown(formats) {
+  const select = document.getElementById('formatSelect');
+  select.innerHTML = '<option value="">Select Quality</option>';
+  formats.sort((a, b) => parseInt(b.resolution) - parseInt(a.resolution));
+  formats.forEach(format => {
+    const size = format.filesize !== 'unknown' ? ` ~${(format.filesize / 1048576).toFixed(1)}MB` : '';
+    const option = document.createElement('option');
+    option.value = format.format_id;
+    option.textContent = `${format.resolution} (.${format.ext})${size}`;
+    select.appendChild(option);
+  });
+  select.onchange = updateFormatInfo;
+}
+
+function updateFormatInfo() {
+  const formatId = document.getElementById('formatSelect').value;
+  const format = formats.find(f => f.format_id === formatId);
+  const info = document.getElementById('formatInfo');
+  info.innerHTML = format ?
+    `<span class="format-badge">${format.ext.toUpperCase()}</span><span class="codec-info">Video: ${format.vcodec.split('.')[0]} | Audio: ${format.acodec.split('.')[0]}</span>` : '';
+}
+
+async function startDownload() {
+  const formatId = document.getElementById('formatSelect').value;
+  const videoUrl = document.getElementById('videoUrl').value;
+  if (!formatId) return showError('Please select a quality');
+  try {
+    document.getElementById('downloadBtn').disabled = true;
+    const res = await fetch(`${API_BASE_URL}/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: videoUrl, format_id: formatId })
+    });
+    const data = await res.json();
+    if (data.error) return showError(data.error);
+    currentDownloadId = data.download_id;
+    document.getElementById('progressSection').style.display = 'block';
+    startProgressTracking();
+  } catch (e) {
+    showError('Download failed: ' + e.message);
+    document.getElementById('downloadBtn').disabled = false;
+  }
+}
+
+function startProgressTracking() {
+  progressInterval = setInterval(async () => {
+    if (!currentDownloadId) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/progress/${currentDownloadId}`);
+      const data = await res.json();
+      updateProgress(data);
+      if (['completed', 'error'].includes(data.status)) {
+        clearInterval(progressInterval);
+        currentDownloadId = null;
+        document.getElementById('downloadBtn').disabled = false;
+      }
+    } catch (e) {
+      clearInterval(progressInterval);
+      showError('Progress error: ' + e.message);
+    }
+  }, 1000);
+}
+
+function updateProgress(data) {
+  document.getElementById('progressFill').style.width = `${data.progress}%`;
+  document.getElementById('progressText').textContent = data.message;
+  if (data.status === 'completed') {
+    showNotification('Download complete!');
+    fetchDownloadHistory();
+  } else if (data.status === 'error') {
+    showNotification(data.message, true);
+  }
+}
+
+function showError(msg) {
+  const errDiv = document.getElementById('error');
+  errDiv.textContent = msg;
+  setTimeout(() => errDiv.textContent = '', 5000);
+}
+
+async function fetchDownloadHistory() {
+  try {
+    const res = await fetch(`${API_BASE_URL}/history`);
+    downloadHistory = await res.json();
+    currentPage = 1;
+    renderHistory();
+  } catch (e) {
+    console.error('Failed to fetch history:', e);
+  }
+}
+
+function renderHistory() {
+  const list = document.getElementById('historyList');
+  list.innerHTML = '';
+  const start = (currentPage - 1) * itemsPerPage;
+  const end = start + itemsPerPage;
+  const currentItems = downloadHistory.slice(start, end);
+  currentItems.forEach(item => {
+    const li = document.createElement('li');
+    li.innerHTML = `<strong>${item.title || 'Unknown'}</strong><br>Format: ${item.format || 'N/A'} — ${item.timestamp || 'N/A'}<br>File: ${item.filename || 'unknown'}`;
+    list.appendChild(li);
+  });
+  document.getElementById('prevPage').disabled = currentPage === 1;
+  document.getElementById('nextPage').disabled = end >= downloadHistory.length;
+}
+
+function changePage(direction) {
+  currentPage += direction;
+  renderHistory();
+}
+
+async function clearDownloadHistory() {
+  try {
+    const res = await fetch(`${API_BASE_URL}/clear-history`, { method: 'DELETE' });
+    const msg = await res.json();
+    showNotification(msg.message);
+    fetchDownloadHistory();
+  } catch (e) {
+    showNotification('Failed to clear history', true);
+  }
+}
+
+fetchDownloadHistory();
+</script>
+</body>
+</html>
